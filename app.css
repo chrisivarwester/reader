@@ -182,3 +182,15 @@ select.field { padding: 9px 10px; }
 
 .chip.e { white-space: normal; text-align: left; border-radius: 10px; font-size: 12px; letter-spacing: .02em; }
 .tl li[data-leaf], .tl li[data-e], .srcs li, .note-box { cursor: pointer; }
+
+/* the narration bar */
+#nbar { flex: none; background: var(--bar); border-top: 1px solid var(--line); padding: 4px 8px 4px; }
+#nbar[hidden] { display: none; }
+#nbar .nb-row { display: flex; align-items: center; gap: 2px; max-width: 720px; margin: 0 auto; }
+#nb-seek { display: block; max-width: 720px; margin: 2px auto 0; height: 18px; }
+#nb-text { flex: 1; min-width: 0; text-align: left; padding: 2px 6px; display: flex; flex-direction: column; }
+#nb-title { font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nb-status { font-size: 12.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#nb-status.err { color: #b3261e; white-space: normal; }
+#nbar .ic[disabled] { opacity: .35; }
+#nb-play { color: var(--acc); }
