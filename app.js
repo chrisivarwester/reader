@@ -366,7 +366,7 @@ VIEWS.entry = st => {
   });
   bm.style.fontSize = '24px';
   tool('Note', '✎', () => editNote(e.id));
-  tool('Read aloud', '▶', b => toggleSpeak(b)).id = 'speakbtn';
+  tool('Read aloud', '▶', b => listenSheet(b, e)).id = 'speakbtn';
   tool('Text size', 'Aa', () => sizeSheet()).style.fontSize = '17px';
 };
 ACTS.sib = t => rep({ v: 'entry', id: t.dataset.id });
@@ -400,6 +400,38 @@ function chunks(text) {
     if ((cur + ' ' + s).length > 240 && cur) { out.push(cur); cur = s; } else cur = cur ? cur + ' ' + s : s;
   }
   if (cur) out.push(cur); return out;
+}
+/* The good voice is in a reading app he already has: hand the entry over as a text file. */
+function spokenHead(h) { return h.replace(/[A-Za-zÀ-ÿ]{2,}/g, w => w === w.toUpperCase() && !/^(II|III|IV|VI|VII|VIII|IX|XI|CHOAM)$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w); }
+function listenText(e) {
+  const out = [spokenHead(e.h) + '.'];
+  if (e.q) out.push(e.q);
+  if (e.au) out.push('By ' + e.au + '.');
+  for (const [k, , t] of e.P) {
+    const x = t.replace(/[⁰-⁹¹²³]+/g, '').replace(/\s+/g, ' ').trim();
+    if (!x || (k === 'float' && (x[0] === '©' || x.length < 4))) continue;
+    out.push(k === 'refs' ? 'Further references: ' + x : x);
+  }
+  return out.join('\n\n') + '\n';
+}
+async function handOver(e) {
+  const text = listenText(e);
+  const name = spokenHead(e.h).replace(/[^\w ,.'()-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) + '.txt';
+  const file = new File([text], name, { type: 'text/plain' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    if (navigator.share) { await navigator.share({ title: spokenHead(e.h), text }); return; }
+  } catch (err) { if (err && err.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Text copied. Paste it into the reading app.'); }
+  catch (err) { sheet(`<h3>The text</h3><textarea class="field" readonly>${esc(text)}</textarea>`); }
+}
+function listenSheet(btn, e) {
+  if (SPK) return stopSpeak();
+  const box = sheet(`<h3>Listen</h3>
+    <div class="row-btns"><button class="btn" id="lh">Send to a reading app</button><button class="btn ghost" id="lp">The phone’s own voice</button></div>
+    <p class="muted small" style="margin-top:12px">A reading app has the far better voice. The entry goes over as a text file: choose the app in the list that opens.</p>`);
+  $('#lh', box).onclick = () => { closeSheet(); handOver(e); };
+  $('#lp', box).onclick = () => { closeSheet(); toggleSpeak(btn); };
 }
 function toggleSpeak(btn) {
   if (!('speechSynthesis' in window)) return toast('This device offers no voice.');
