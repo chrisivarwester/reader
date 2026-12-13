@@ -138,7 +138,7 @@ function rep(st) {
 function render(st) {
   const k = viewKey(st);
   if (k !== curKey) {
-    curKey = k; stopSpeak(); closeSheet();
+    curKey = k; stopSpeak(); ltStop(); closeSheet();
     $('#tools').innerHTML = '';
     (VIEWS[st.v] || VIEWS.home)(st);
     VIEW.scrollTop = st.top || 0;
@@ -598,6 +598,9 @@ VIEWS.settings = st => {
       <div class="small">A question is answered by Claude from passages of the book. That needs a connection and an API key from the Claude Console. The key is kept on this phone only and is sent to no one but Anthropic.</div>
       <label class="lab">API key</label><input class="field" id="ak" type="password" autocomplete="off" placeholder="${S.apiKey ? 'A key is stored. Paste a new one to replace it.' : 'sk-ant-…'}">
       <div class="row-btns"><button class="btn ghost" id="aks">Store</button>${S.apiKey ? '<button class="btn ghost" id="akd">Remove the key</button>' : ''}</div></div>
+    <div class="card"><h3>Reading aloud: the listening test</h3>
+      <div class="small">A trial of recorded narration with a quiet background, to find out what this phone will play, also with the screen locked.</div>
+      <div class="row-btns"><button class="btn ghost" data-go="${attr({ v: 'listen', tab: 'mine' })}">Open the listening test</button></div></div>
     <div class="card"><h3>This copy</h3>
       <div class="small">${esc(B.meta.title)}. Built ${esc(B.meta.built)}. ${standalone() ? 'Running from the Home Screen.' : 'Running in the browser.'}</div>
       <div class="row-btns"><button class="btn ghost" data-act="copykey">Copy the key</button><button class="btn ghost" id="upd">Look for a newer build</button></div>
@@ -698,6 +701,101 @@ $('#pager').addEventListener('click', ev => {
     if (PGR.zoom <= 1.01 && Math.abs(dx) > 70 && Math.abs(dy) < 60 && Date.now() - t0 < 600) openPage(PGR.leaf + (dx < 0 ? 1 : -1));
   }, { passive: true });
 })();
+
+/* ---------- listening test: recorded narration and backgrounds ---------- */
+const ACACHE = 'audio-1';
+const LT = { els: [], urls: {}, log: [], t0: 0, tick: null, away: null, bed: 1, lvl: 'q' };
+const LTBEDS = [[1, 'Desert'], [2, 'Reading room'], [3, 'Between the stars']];
+async function audioURL(name) {
+  if (LT.urls[name]) return LT.urls[name];
+  const url = 'a/' + name + '.bin'; let c = null, r = null;
+  try { c = await caches.open(ACACHE); r = await c.match(url); } catch (e) { c = null; }
+  if (!r) {
+    r = await fetch(url); if (!r.ok) throw new Error('A sound could not be fetched.');
+    if (c) { try { await c.put(url, r.clone()); } catch (e) { /* cache full */ } }
+  }
+  return (LT.urls[name] = URL.createObjectURL(new Blob([await decrypt(await r.arrayBuffer())], { type: 'audio/mp4' })));
+}
+function ltLog(msg) {
+  LT.log.push(((Date.now() - LT.t0) / 1000).toFixed(1) + ' s  ' + msg); if (LT.log.length > 80) LT.log.shift();
+  const el = $('#ltlog'); if (el) el.textContent = LT.log.slice(-10).join('\n');
+}
+function ltStop() {
+  clearInterval(LT.tick); LT.tick = null;
+  for (const a of LT.els) { try { a.pause(); a.removeAttribute('src'); a.load(); } catch (e) { /* gone */ } }
+  LT.els = [];
+}
+function ltPlay(names, label) {
+  // everything here runs inside the tap itself: the sounds were fetched when the page opened
+  ltStop(); if (!LT.t0) LT.t0 = Date.now(); ltLog('START ' + label);
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* not offered */ }
+  names.forEach((name, i) => {
+    const url = LT.urls[name]; if (!url) return ltLog(name + ': not ready');
+    const a = new Audio(); a.preload = 'auto'; a.src = url; a._name = /^b/.test(name) ? 'background' : (/^m/.test(name) ? 'voice+background' : 'voice'); a.loop = /^b/.test(name);
+    for (const ev of ['playing', 'pause', 'ended', 'error', 'stalled', 'waiting']) a.addEventListener(ev, () => ltLog(a._name + ': ' + ev + (ev === 'error' && a.error ? ' ' + a.error.code : '')));
+    LT.els.push(a);
+    const pr = a.play(); if (pr && pr.catch) pr.catch(e => ltLog(a._name + ': refused (' + e.name + ')'));
+  });
+  if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = new MediaMetadata({ title: label, artist: document.title }); } catch (e) { /* not offered */ } }
+  LT.tick = setInterval(() => { for (const a of LT.els) a._last = a.currentTime; }, 1000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!LT.els.length) return;
+  if (document.hidden) { LT.away = { at: Date.now(), pos: LT.els.map(a => a.currentTime), played: LT.els.map(a => a._plays || 0) }; ltLog('screen away'); }
+  else if (LT.away) {
+    const secs = (Date.now() - LT.away.at) / 1000;
+    ltLog('screen back after ' + secs.toFixed(0) + ' s: ' + LT.els.map((a, i) => {
+      let d = a.currentTime - LT.away.pos[i]; if (a.loop && d < 0) d += a.duration || 0;
+      return a._name + (a.paused ? ' PAUSED' : ' playing') + ', moved ' + d.toFixed(0) + ' s';
+    }).join('; '));
+    LT.away = null;
+  }
+});
+function ltReport() {
+  const ua = navigator.userAgent, m = /OS (\d+[_.]\d+(?:[_.]\d+)?)/.exec(ua), t = document.createElement('audio');
+  const can = x => t.canPlayType(x) || 'no';
+  let voices = []; try { voices = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)).map(v => v.name); } catch (e) { /* none */ }
+  return ['LISTENING TEST REPORT', 'system: ' + (m ? 'iOS ' + m[1].replace(/_/g, '.') : ua.slice(0, 80)), 'installed on the Home Screen: ' + (standalone() ? 'yes' : 'no'),
+    'audio session control: ' + (navigator.audioSession ? 'offered (' + navigator.audioSession.type + ')' : 'not offered'), 'lock-screen controls: ' + ('mediaSession' in navigator ? 'offered' : 'not offered'),
+    'formats: m4a ' + can('audio/mp4; codecs="mp4a.40.2"') + ', he-aac ' + can('audio/mp4; codecs="mp4a.40.5"') + ', webm-opus ' + can('audio/webm; codecs="opus"') + ', mp4-opus ' + can('audio/mp4; codecs="opus"'),
+    'phone voices offered (' + voices.length + '): ' + voices.slice(0, 12).join(', '), '--- log ---'].concat(LT.log).join('\n');
+}
+VIEWS.listen = st => {
+  setTitle('Listening test');
+  const seg = (cur, items, act) => `<div class="seg" style="padding-bottom:6px">${items.map(([id, name]) => `<button class="${id === cur ? 'on' : ''}" data-act="${act}" data-id="${id}">${esc(name)}</button>`).join('')}</div>`;
+  VIEW.innerHTML = `
+    <p class="small muted">The voice in this test is a stand-in from a small free engine. It is here only to try the mechanics; the real voice is still to be chosen.</p>
+    <p id="ltprep" class="small">Fetching the sounds…</p><progress id="ltpp" max="8" value="0"></progress>
+    <div id="ltbody" hidden>
+    <div class="card"><h3>The background</h3>${seg(LT.bed, LTBEDS, 'ltbed')}${seg(LT.lvl, [['q', 'Quiet'], ['p', 'More present']], 'ltlvl')}
+      <div class="row-btns"><button class="btn ghost" data-act="ltgo" data-id="bed">Play the background alone</button></div></div>
+    <div class="card"><h3>A · Voice and background as two players</h3><div class="small">The background can then be switched on and off and changed freely.</div>
+      <div class="row-btns"><button class="btn" data-act="ltgo" data-id="two">Play</button></div></div>
+    <div class="card"><h3>B · Voice and background in one recording</h3><div class="small">The safe way if A fails. Desert background, mixed in beforehand.</div>
+      <div class="row-btns"><button class="btn" data-act="ltgo" data-id="one">Play</button></div></div>
+    <div class="card"><h3>C · The voice alone</h3><div class="row-btns"><button class="btn ghost" data-act="ltgo" data-id="voice">Play</button><button class="btn ghost" data-act="ltgo" data-id="stop">Stop</button></div></div>
+    <div class="card"><h3>What to try</h3><div class="small">With A playing, and again with B: lock the phone for ten seconds or more, then unlock. Flip the silent switch. Try once with earphones. Then press the button and paste the report to Claude, with a word on how each background sounded.</div>
+      <pre id="ltlog" class="small" style="white-space:pre-wrap;margin:10px 0 0;font-family:ui-monospace,Menlo,monospace;font-size:11.5px"></pre>
+      <div class="row-btns"><button class="btn ghost" data-act="ltcopy">Copy the report</button></div></div></div>`;
+  const names = ['v1', 'm1', 'b1q', 'b2q', 'b3q', 'b1p', 'b2p', 'b3p']; let n = 0;
+  Promise.all(names.map(x => audioURL(x).then(() => { const p = $('#ltpp'); if (p) p.value = ++n; })))
+    .then(() => { const b = $('#ltbody'); if (b) { b.hidden = false; $('#ltprep').hidden = true; $('#ltpp').hidden = true; } })
+    .catch(e => { const p = $('#ltprep'); if (p) { p.textContent = 'The sounds could not be fetched: a connection is needed the first time.'; p.className = 'small err'; } });
+};
+ACTS.ltbed = t => { LT.bed = +t.dataset.id; rep({ v: 'listen', tab: 'mine' }); };
+ACTS.ltlvl = t => { LT.lvl = t.dataset.id; rep({ v: 'listen', tab: 'mine' }); };
+ACTS.ltgo = t => {
+  const bed = 'b' + LT.bed + LT.lvl, name = LTBEDS.find(x => x[0] === LT.bed)[1], id = t.dataset.id;
+  if (id === 'stop') { ltLog('stopped by hand'); return ltStop(); }
+  if (id === 'bed') return ltPlay([bed], 'background alone (' + name + ', ' + LT.lvl + ')');
+  if (id === 'two') return ltPlay(['v1', bed], 'A two players (' + name + ', ' + LT.lvl + ')');
+  if (id === 'one') return ltPlay(['m1'], 'B one recording');
+  ltPlay(['v1'], 'C voice alone');
+};
+ACTS.ltcopy = async () => {
+  const t = ltReport();
+  try { await navigator.clipboard.writeText(t); toast('Report copied.'); } catch (e) { sheet(`<h3>The report</h3><textarea class="field" readonly>${esc(t)}</textarea>`); }
+};
 
 /* ---------- offline shell ---------- */
 if ('serviceWorker' in navigator) {

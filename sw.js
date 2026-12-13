@@ -1,5 +1,5 @@
 'use strict';
-const V = 'b7311546e8cc';
+const V = 'da77953bf3a9';
 const SHELL = ['./', 'app.css', 'app.js', 'ask.js', 'icon-180.png', 'd.bin'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open('shell-' + V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
