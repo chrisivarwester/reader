@@ -438,7 +438,7 @@ function listenSheet(btn, e) {
   narHave(e).then(have => {
     const info = $('#linfo', box), n = narChars(e); if (!info) return;
     if (have) { $('#ln', box).textContent = 'Play the narration'; info.textContent = 'Narrated already and kept on this phone: nothing more to pay.' + (S.npos[e.id] ? ' It goes on where you stopped.' : ''); }
-    else info.textContent = n.toLocaleString('en') + ' characters, about ' + Math.max(1, Math.round(n / 930)) + ' minutes: roughly USD ' + narCost(n) + ' at the list price, paid once. Voice: ' + (S.nvname || 'the chosen one') + '.';
+    else info.textContent = n.toLocaleString('en') + ' characters, ' + (n < 465 ? 'under a minute' : n < 1395 ? 'about 1 minute' : 'about ' + Math.round(n / 930) + ' minutes') + ': roughly USD ' + narCost(n) + ' at the list price, paid once. Voice: ' + (S.nvname || 'the chosen one') + '.';
   });
 }
 function toggleSpeak(btn) {

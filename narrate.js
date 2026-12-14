@@ -266,7 +266,8 @@ async function narStart(e) {
         const label = 'The narrator is reading' + (parts.length > 1 ? ', part ' + (k + 1) + ' of ' + parts.length : '');
         narBar(label + '…');
         const prev = k ? parts[k - 1].text.slice(-700) : null, next = k + 1 < parts.length ? parts[k + 1].text.slice(0, 700) : null;
-        blob = await narFetchPart(parts[k], prev, next, n => { if (seq === NAR.seq) narBar(label + ' · ' + mmss(n / 16000) + ' received'); });
+        const est = parts[k].n / 15;                  // seconds of speech to expect: about 15 characters a second
+        blob = await narFetchPart(parts[k], prev, next, n => { if (seq === NAR.seq) narBar(label + ' · ' + mmss(n / 16000) + (n / 16000 < est - 5 ? ' of about ' + mmss(est) : '') + ' received'); });
         if (c) { try { await c.put(key, new Response(blob, { headers: { 'content-type': 'audio/mpeg' } })); } catch (err) { /* cache full: played once, not kept */ } }
         try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (err) { /* not offered */ }
       }
