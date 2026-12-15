@@ -435,10 +435,23 @@ function listenSheet(btn, e) {
   $('#lp', box).onclick = () => { closeSheet(); toggleSpeak(btn); };
   if (!ready) { $('#lset', box).onclick = () => { closeSheet(); go({ v: 'settings', tab: 'mine' }); }; return; }
   $('#ln', box).onclick = () => { closeSheet(); narStart(e); };
-  narHave(e).then(have => {
-    const info = $('#linfo', box), n = narChars(e); if (!info) return;
-    if (have) { $('#ln', box).textContent = 'Play the narration'; info.textContent = 'Narrated already and kept on this phone: nothing more to pay.' + (S.npos[e.id] ? ' It goes on where you stopped.' : ''); }
-    else info.textContent = n.toLocaleString('en') + ' characters, ' + (n < 465 ? 'under a minute' : n < 1395 ? 'about 1 minute' : 'about ' + Math.round(n / 930) + ' minutes') + ': roughly USD ' + narCost(n) + ' at the list price, paid once. Voice: ' + (S.nvname || 'the chosen one') + '.';
+  if (NAR.state === 'prep' && NAR.id === e.id) { $('#ln', box).disabled = true; $('#linfo', box).textContent = 'The narrator is reading this entry now. It starts by itself; keep the app open.'; return; }
+  narPlan(e).then(async plan => {
+    const info = $('#linfo', box), btn = $('#ln', box), n = plan.missing; if (!info) return;
+    if (plan.all) { btn.textContent = 'Play the narration'; info.textContent = 'Narrated already and kept on this phone: nothing more to pay.' + (S.npos[e.id] ? ' It goes on where you stopped.' : ''); return; }
+    const some = plan.have.some(Boolean), mins = n < 465 ? 'under a minute' : n < 1395 ? 'about 1 minute' : 'about ' + Math.round(n / 930) + ' minutes';
+    const base = (some ? 'Part of it is kept on this phone. Still to narrate: ' : '') + n.toLocaleString('en') + ' characters, ' + mins + ': roughly USD ' + narCost(n) + ' at the list price, paid once. Voice: ' + (S.nvname || 'the chosen one') + '.';
+    const wait = n > 1500 ? ' The wait before it starts: about ' + (n < 6000 ? Math.max(1, Math.round(n / 5400)) + (Math.round(n / 5400) > 1 ? ' minutes' : ' minute') : Math.round(n / 5400) + ' minutes') + '; keep the app open meanwhile.' : '';
+    info.textContent = base + wait;
+    try {                                            // does the account still hold enough for it?
+      const u = await (await elFetch('/v1/user/subscription')).json();
+      if (!$('#linfo', box) || u.character_limit == null) return;
+      const left = Math.max(0, u.character_limit - (u.character_count || 0)), more = u.can_extend_character_limit && u.max_credit_limit_extension !== 0;
+      if (left < n && !more) {
+        btn.disabled = true;
+        info.innerHTML = `<span class="err">Not enough left in your ElevenLabs account: ${left.toLocaleString('en')} characters remain in this period, and this entry needs ${n.toLocaleString('en')}.</span> Nothing is sent.`;
+      } else info.textContent = base + wait + ' Your account has ' + left.toLocaleString('en') + ' characters left in this period.';
+    } catch (err) { /* no connection, or the key may not read the account: the service itself will say */ }
   });
 }
 function toggleSpeak(btn) {

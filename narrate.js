@@ -7,10 +7,11 @@ const VCACHE = 'voice-1';
 const EL = 'https://api.elevenlabs.io';
 const NR = 32000;                                   // working sample rate of the mix
 const NBEDS = [[0, 'None'], [1, 'Desert'], [2, 'Reading room'], [3, 'Between the stars']];
-const NPART = 9000;                                 // characters per request, at most
+const NPART = 2500;                                 // characters per request, at most: a part that breaks off on the way costs little
+const NPART_OLD = 9000;                             // the size used until 15 Dec 2026: what was narrated then is still found
 for (const [k, v] of Object.entries({ nbed: 2, nlvl: 'q', nrate: 1, npos: {}, nmodel: 'eleven_v4', nmodels: [] })) if (S[k] == null) S[k] = v;
 
-const NAR = { el: null, id: null, url: null, marks: [], dur: 0, seq: 0, state: 'idle', bed: null, bedN: 0, silent: null, lastSave: 0, touched: 0, drag: false, mixKey: '' };
+const NAR = { fly: new Map(), got: {}, wake: null, el: null, id: null, url: null, marks: [], dur: 0, seq: 0, state: 'idle', bed: null, bedN: 0, silent: null, lastSave: 0, touched: 0, drag: false, mixKey: '' };
 
 /* ---------- the text that is read ---------- */
 function narItems(e) {
@@ -35,12 +36,44 @@ function narParts(e, max) {
 const narChars = e => narItems(e).reduce((s, x) => s + x.t.length + 2, 0);
 function fnv(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, '0'); }
 const narModel = () => S.nmodels.find(m => m.id === S.nmodel) || { id: S.nmodel, name: S.nmodel, max: 5000, mult: 1 };
-const narMax = () => Math.max(1000, Math.min(NPART, Math.floor((narModel().max || 5000) * 0.9)));
+const narMax = cap => Math.max(1000, Math.min(cap || NPART, Math.floor((narModel().max || 5000) * 0.9)));
 const narKeyOf = (e, p) => 'v/' + e.id + '/' + S.nvoice + '/' + S.nmodel + '/' + fnv(p.text);
 const narCost = n => (n / 1000 * 0.08 * (narModel().mult || 1)).toFixed(2);
-async function narHave(e) {
-  if (!S.nvoice) return false;
-  try { const c = await caches.open(VCACHE); for (const p of narParts(e, narMax())) if (!(await c.match(narKeyOf(e, p)))) return false; return true; } catch (err) { return false; }
+/* The parts of an entry and which of them are on the phone. An entry narrated in the earlier, larger parts is taken as it is. */
+async function narPlan(e) {
+  let c = null; try { c = await caches.open(VCACHE); } catch (err) { c = null; }
+  const look = async parts => { const have = []; for (const p of parts) have.push(!!(c && S.nvoice && await c.match(narKeyOf(e, p)))); return have; };
+  const old = narParts(e, narMax(NPART_OLD)), oldHave = await look(old);
+  if (oldHave.every(Boolean)) return { parts: old, have: oldHave, c, all: true, missing: 0 };
+  const parts = narParts(e, narMax()), have = await look(parts);
+  return { parts, have, c, all: have.every(Boolean), missing: parts.reduce((n, p, k) => n + (have[k] ? 0 : p.text.length), 0) };
+}
+/* One part of the voice: from the phone, from a request already under way (never a second paid request for the same part), or from the service. What arrives is kept whether or not anyone still waits for it. */
+function narGetPart(e, plan, k) {
+  const parts = plan.parts, key = narKeyOf(e, parts[k]), c = plan.c;
+  if (NAR.fly.has(key)) return NAR.fly.get(key);
+  const job = (async () => {
+    const r = c ? await c.match(key) : null;
+    if (r) { const b = await r.blob(); NAR.got[key] = b.size; return b; }
+    if (!S.elKey || !S.nvoice) throw new Error('The narrator is not set up yet: Mine, the gear.');
+    const prev = k ? parts[k - 1].text.slice(-700) : null, next = k + 1 < parts.length ? parts[k + 1].text.slice(0, 700) : null;
+    const blob = await narFetchPart(parts[k], prev, next, n => { NAR.got[key] = n; });
+    NAR.got[key] = blob.size;
+    if (c) { try { await c.put(key, new Response(blob, { headers: { 'content-type': 'audio/mpeg' } })); } catch (err) { /* cache full: played once, not kept */ } }
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (err) { /* not offered */ }
+    return blob;
+  })();
+  NAR.fly.set(key, job);
+  const done = () => { if (NAR.fly.get(key) === job) NAR.fly.delete(key); };
+  job.then(done, done);
+  return job;
+}
+/* the screen is kept on while the voice is on its way: a phone that locks drops the connection, and the part under way is lost */
+async function narWake(on) {
+  try {
+    if (on) { if (!NAR.wake && navigator.wakeLock) { NAR.wake = await navigator.wakeLock.request('screen'); NAR.wake.addEventListener('release', () => { NAR.wake = null; }); } }
+    else if (NAR.wake) { const w = NAR.wake; NAR.wake = null; await w.release(); }
+  } catch (err) { /* not offered, or refused */ }
 }
 
 /* ---------- the speech service ---------- */
@@ -72,7 +105,8 @@ async function narFetchPart(part, prev, next, onBytes) {
   const chunks = []; let n = 0;
   if (r.body && r.body.getReader) {
     const rd = r.body.getReader();
-    for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); n += value.length; onBytes(n); }
+    try { for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); n += value.length; onBytes(n); } }
+    catch (e) { throw new Error('The connection broke off while the narrator was reading. The parts that had arrived are kept; press Narrate again for the rest.'); }
   } else { const b = await r.arrayBuffer(); chunks.push(new Uint8Array(b)); n = b.byteLength; }
   if (n < 2000) throw new Error('The voice service sent no sound.');
   return new Blob(chunks, { type: 'audio/mpeg' });
@@ -226,7 +260,7 @@ function narTick() {
 VIEW.addEventListener('touchstart', () => { NAR.touched = Date.now(); }, { passive: true });
 VIEW.addEventListener('wheel', () => { NAR.touched = Date.now(); }, { passive: true });
 function narClose() {
-  NAR.seq++; narKeep(true); NAR.state = 'idle';
+  NAR.seq++; narWake(false); narKeep(true); NAR.state = 'idle';
   const a = NAR.el; if (a) { try { a.pause(); a.loop = false; a.removeAttribute('src'); a.load(); } catch (e) { /* gone */ } }
   if (NAR.url) { URL.revokeObjectURL(NAR.url); NAR.url = null; }
   NAR.id = null; NAR.marks = []; NAR.mixKey = ''; $('#nbar').hidden = true;
@@ -255,25 +289,25 @@ async function narStart(e) {
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (err) { /* not offered */ }
   a.loop = true; a.src = narSilent(); a.playbackRate = 1; { const p = a.play(); if (p && p.catch) p.catch(() => {}); }
   narMedia(e); narBar('Getting ready…');
+  let ticker = null;
   try {
-    const parts = narParts(e, narMax()), blobs = []; let c = null;
-    try { c = await caches.open(VCACHE); } catch (err) { c = null; }
-    for (let k = 0; k < parts.length; k++) {
-      const key = narKeyOf(e, parts[k]); let r = c ? await c.match(key) : null, blob;
-      if (r) blob = await r.blob();
-      else {
-        if (!S.elKey || !S.nvoice) throw new Error('The narrator is not set up yet: Mine, the gear.');
-        const label = 'The narrator is reading' + (parts.length > 1 ? ', part ' + (k + 1) + ' of ' + parts.length : '');
-        narBar(label + '…');
-        const prev = k ? parts[k - 1].text.slice(-700) : null, next = k + 1 < parts.length ? parts[k + 1].text.slice(0, 700) : null;
-        const est = parts[k].n / 15;                  // seconds of speech to expect: about 15 characters a second
-        blob = await narFetchPart(parts[k], prev, next, n => { if (seq === NAR.seq) narBar(label + ' · ' + mmss(n / 16000) + (n / 16000 < est - 5 ? ' of about ' + mmss(est) : '') + ' received'); });
-        if (c) { try { await c.put(key, new Response(blob, { headers: { 'content-type': 'audio/mpeg' } })); } catch (err) { /* cache full: played once, not kept */ } }
-        try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (err) { /* not offered */ }
-      }
-      if (seq !== NAR.seq) return;
-      blobs.push(blob);
+    const plan = await narPlan(e), parts = plan.parts, blobs = new Array(parts.length);
+    if (seq !== NAR.seq) return;
+    if (!plan.all) {
+      narWake(true);
+      const total = parts.reduce((n, p) => n + p.text.length, 0) / 15;          // seconds of speech to expect: about 15 characters a second
+      const show = () => {
+        if (seq !== NAR.seq) return;
+        const got = parts.reduce((n, p, k) => n + (plan.have[k] && !NAR.got[narKeyOf(e, p)] ? p.text.length / 15 : (NAR.got[narKeyOf(e, p)] || 0) / 16000), 0);
+        narBar('The narrator is reading · ' + mmss(Math.min(got, total)) + ' of about ' + mmss(total) + ' here. Keep the app open.');
+      };
+      show(); ticker = setInterval(show, 700);
     }
+    let next = 0;                                    // two requests at a time: what the smallest plan of the service allows
+    const worker = async () => { while (next < parts.length) { const k = next++; blobs[k] = await narGetPart(e, plan, k); if (seq !== NAR.seq) return; } };
+    await Promise.all(parts.length > 1 ? [worker(), worker()] : [worker()]);
+    clearInterval(ticker); ticker = null;
+    if (seq !== NAR.seq) return;
     narBar(S.nbed ? 'Laying the background under the voice…' : 'Preparing the sound…');
     const mix = await narMix(blobs, parts, S.nbed, S.nlvl, () => {});
     if (seq !== NAR.seq) return;
@@ -282,10 +316,13 @@ async function narStart(e) {
     a.pause(); a.loop = false; a.src = NAR.url; a.playbackRate = S.nrate || 1;
     const begin = () => { a.playbackRate = S.nrate || 1; if (at) { try { a.currentTime = at; } catch (err) { /* not yet */ } } };
     a.addEventListener('loadedmetadata', begin, { once: true });
+    narWake(false);
     try { await a.play(); } catch (err) { narBar('Ready. Press play.'); }
     narBar();
   } catch (err) {
+    clearInterval(ticker);
     if (seq !== NAR.seq) return;
+    narWake(false);
     try { a.pause(); a.loop = false; } catch (e2) { /* gone */ }
     NAR.state = 'idle'; narBar(err && err.message ? err.message : 'The narration failed.', true);
   }
@@ -299,7 +336,7 @@ $('#nb-fwd').onclick = () => narSeek(NAR.el.currentTime + 15);
 $('#nb-close').onclick = narClose;
 $('#nb-text').onclick = () => { if (NAR.id && !((history.state || {}).v === 'entry' && history.state.id === NAR.id)) openEntry(NAR.id); };
 (() => { const sl = $('#nb-seek'); sl.addEventListener('input', () => { NAR.drag = true; $('#nb-status').textContent = mmss(+sl.value) + ' / ' + mmss(NAR.dur); }); sl.addEventListener('change', () => { NAR.drag = false; narSeek(+sl.value); }); })();
-document.addEventListener('visibilitychange', () => { if (document.hidden) narKeep(true); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) narKeep(true); else if (NAR.state === 'prep') narWake(true); });
 
 /* ---------- the narrator's settings (a card in Settings) ---------- */
 function narSettingsHTML() {
